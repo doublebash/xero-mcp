@@ -1,0 +1,24 @@
+{
+	"name": "xero-mcp",
+	"main": "src/index.ts",
+	"compatibility_date": "2025-04-28",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"observability": {
+		"enabled": true
+	},
+	"kv_namespaces": [
+		{
+			"binding": "OAUTH_KV",
+			"id": "4994370056d545869e91491b115753fc"
+		},
+		{
+			"binding": "XERO_OAUTH_KV",
+			"id": "543013cf41074c41b6666fc443ee9ea1"
+		}
+	],
+	"vars": {
+		"WORKER_URL": "https://xero-mcp.bashar-basheer.workers.dev"
+	}
+}
