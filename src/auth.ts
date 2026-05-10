@@ -105,8 +105,7 @@ export async function getValidAccessToken(env: Env): Promise<string> {
   if (!tokens) {
     throw new Error('Not authenticated. Visit /oauth/start?secret=YOUR_MCP_SECRET to reconnect Xero.');
   }
-  const fiveMinutes = 5 * 60 * 1000;
-  if (Date.now() >= tokens.expires_at - fiveMinutes) {
+  if (Date.now() >= tokens.expires_at - REFRESH_SKEW_MS) {
     return refreshAccessToken(env, tokens);
   }
   return tokens.access_token;
@@ -118,9 +117,104 @@ export async function getTenantId(env: Env): Promise<string> {
   return tokens.tenant_id;
 }
 
+// ── Refresh single-flight mutex ────────────────────────────────────────────────
+// Why:
+//   Two callers (e.g. an MCP tool invocation + a sibling Worker cron) detecting
+//   an expired access_token at the same instant would both POST to Xero's
+//   /connect/token endpoint. Xero invalidates the older refresh_token on the
+//   second successful refresh, leaving one caller with an unusable token pair
+//   and forcing a manual re-OAuth via /oauth/start.
+//
+// What:
+//   A KV-backed advisory lock at `xero_tokens:refresh_lock`. The lock value is
+//   a unique per-acquisition UUID so only the holder can release it. A TTL
+//   provides automatic recovery if the holder dies mid-refresh.
+//
+// Who releases:
+//   The acquiring caller releases in `finally` after the refresh completes
+//   (success or HTTP error). On crash, the KV TTL releases it.
+//
+// last-write-wins caveat:
+//   Cloudflare Workers KV `put` is last-write-wins; there is no native CAS.
+//   We approximate CAS with: get → if absent, put → re-get → verify the value
+//   is still ours. If two callers race, both may put, but only one value
+//   "sticks" on re-read. The losing caller backs off and re-checks tokens —
+//   often the winning caller has already refreshed by the time the loser wakes.
+//
+// TTL note:
+//   Cloudflare KV enforces a minimum `expirationTtl` of 60 seconds, so we use
+//   60s rather than a tighter bound. A real refresh (one HTTPS round-trip plus
+//   two KV ops) completes in well under 5s, so 60s is a generous safety margin.
+
+const REFRESH_LOCK_KEY = 'xero_tokens:refresh_lock';
+const REFRESH_LOCK_TTL_S = 60;
+const REFRESH_LOCK_BACKOFF_MS = 200;
+const REFRESH_LOCK_MAX_ATTEMPTS = 25; // 25 × 200ms ≈ 5s ceiling on contention wait
+const REFRESH_SKEW_MS = 5 * 60 * 1000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function tryAcquireRefreshLock(env: Env, ourToken: string): Promise<boolean> {
+  // KV has no native CAS, so emulate it: only put when absent, then re-read
+  // and confirm our value won the race.
+  const existing = await env.OAUTH_KV.get(REFRESH_LOCK_KEY);
+  if (existing) return false;
+  await env.OAUTH_KV.put(REFRESH_LOCK_KEY, ourToken, { expirationTtl: REFRESH_LOCK_TTL_S });
+  const verify = await env.OAUTH_KV.get(REFRESH_LOCK_KEY);
+  return verify === ourToken;
+}
+
+async function releaseRefreshLock(env: Env, ourToken: string): Promise<void> {
+  // Only delete if the lock still belongs to us — otherwise we'd be stomping
+  // on a successor that already grabbed the lock after our TTL expired.
+  const current = await env.OAUTH_KV.get(REFRESH_LOCK_KEY);
+  if (current === ourToken) {
+    await env.OAUTH_KV.delete(REFRESH_LOCK_KEY).catch(() => {});
+  }
+}
+
 // ── Token refresh ──────────────────────────────────────────────────────────────
 
 async function refreshAccessToken(env: Env, tokens: TokenData): Promise<string> {
+  const lockToken = crypto.randomUUID();
+
+  for (let attempt = 0; attempt < REFRESH_LOCK_MAX_ATTEMPTS; attempt++) {
+    // Cheap fast-path: another caller may have already refreshed while we
+    // were dispatched. Skip Xero entirely if the stored token is now fresh.
+    const current = await getTokens(env);
+    if (current && Date.now() < current.expires_at - REFRESH_SKEW_MS) {
+      return current.access_token;
+    }
+    const candidate = current ?? tokens;
+
+    if (await tryAcquireRefreshLock(env, lockToken)) {
+      try {
+        // Re-check after acquiring — between our pre-check and acquisition a
+        // previous holder may have just released after a successful refresh.
+        const latest = await getTokens(env);
+        if (latest && Date.now() < latest.expires_at - REFRESH_SKEW_MS) {
+          return latest.access_token;
+        }
+        return await performTokenRefresh(env, latest ?? candidate);
+      } finally {
+        await releaseRefreshLock(env, lockToken);
+      }
+    }
+
+    // Lost the race — sleep and re-check on next loop iteration.
+    await sleep(REFRESH_LOCK_BACKOFF_MS);
+  }
+
+  throw new Error(
+    `Xero token refresh contention: another caller held the refresh lock for ` +
+    `longer than ${(REFRESH_LOCK_MAX_ATTEMPTS * REFRESH_LOCK_BACKOFF_MS) / 1000}s. ` +
+    `Try again in a moment.`
+  );
+}
+
+async function performTokenRefresh(env: Env, tokens: TokenData): Promise<string> {
   const response = await fetch('https://identity.xero.com/connect/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
