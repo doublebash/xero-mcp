@@ -1,3 +1,13 @@
+// Forkers: three values below must be changed to your own before deploying.
+//   1. kv_namespaces[].id           — create via `wrangler kv:namespace create <BINDING>`
+//   2. vars.WORKER_URL              — set to your deployed worker URL (run `wrangler deploy`
+//                                     once to find out what it is, then update and redeploy).
+//                                     Used in OAuth metadata and redirect-URI enforcement.
+//   3. unsafe.bindings[].namespace_id — keep as-is unless you operate multiple workers and
+//                                     need to namespace your rate limiters away from each other.
+//
+// The committed values point at the upstream maintainer's resources — useless to anyone else
+// without account-scoped Cloudflare API credentials, but you still need your own to deploy.
 {
 	"name": "xero-mcp",
 	"main": "src/index.ts",

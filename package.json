@@ -1,6 +1,17 @@
 {
 	"name": "xero-mcp",
 	"version": "2.0.0",
+	"description": "Cloudflare Workers Model Context Protocol server bridging Claude to Xero accounting — invoices, contacts, bank transactions, payments, P&L, balance sheet. Proxied OAuth 2.0. Built on @bashco/mcp-toolkit.",
+	"keywords": [
+		"mcp",
+		"model-context-protocol",
+		"claude",
+		"anthropic",
+		"xero",
+		"accounting",
+		"cloudflare-workers",
+		"oauth"
+	],
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -8,7 +19,8 @@
 		"dev": "wrangler dev",
 		"start": "wrangler dev",
 		"typecheck": "tsc --noEmit",
-		"cf-typegen": "wrangler types"
+		"cf-typegen": "wrangler types",
+		"postinstall": "wrangler types"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20260426.1",
@@ -17,8 +29,18 @@
 		"wrangler": "^4.0.0"
 	},
 	"dependencies": {
-		"@bashco/mcp-toolkit": "file:../../../ruflo-test/audits/mcp-toolkit",
+		"@bashco/mcp-toolkit": "^1.0.0",
 		"hono": "^4.12.15",
 		"zod": "^4.3.6"
+	},
+	"author": "Bashar Basheer",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/doublebash/xero-mcp.git"
+	},
+	"homepage": "https://github.com/doublebash/xero-mcp#readme",
+	"bugs": {
+		"url": "https://github.com/doublebash/xero-mcp/issues"
 	}
 }
