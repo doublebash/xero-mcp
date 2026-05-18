@@ -359,9 +359,10 @@ export function sanitizeReport(data: unknown): string {
 
 // Xero dates come as "/Date(1234567890000+0000)/" — convert to ISO string
 function parseXeroDate(xeroDate: string): string {
-  const match = xeroDate.match(/\/Date\((\d+)/);
-  if (match) {
-    return new Date(parseInt(match[1], 10)).toISOString().split('T')[0];
-  }
-  return xeroDate;
+  const match = xeroDate.match(/\/Date\((-?\d+)/);
+  if (!match || match[1] === undefined) return xeroDate;
+  const ms = parseInt(match[1], 10);
+  if (!Number.isFinite(ms)) return xeroDate;
+  const iso = new Date(ms).toISOString().split('T')[0];
+  return iso ?? xeroDate;
 }
