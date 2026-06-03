@@ -24,6 +24,11 @@ const ALLOWED_REDIRECT_HOSTS = new Set([
   "api.claude.ai",
   "claude.com",
   "api.claude.com",
+  // Native-app OAuth callbacks (RFC 8252) for CLI clients like Claude Code
+  // Desktop and Hermes Agent. Localhost is only reachable from the same
+  // machine, so tokens cannot be intercepted by remote attackers.
+  "localhost",
+  "127.0.0.1",
 ]);
 
 const PUBLIC_PATHS = new Set<string>([
@@ -53,6 +58,8 @@ const oauth = createOAuthServer<Env>({
   kv: (env) => env.OAUTH_KV,
   approvalCodeSecret: (env) => env.MCP_APPROVAL_CODE,
   allowedRedirectHosts: ALLOWED_REDIRECT_HOSTS,
+  // https for cloud clients (claude.ai); http for loopback (localhost / 127.0.0.1) per RFC 8252.
+  allowedRedirectSchemes: new Set(["https:", "http:"]),
   rateLimiters: {
     approve: createRateLimit<Env>({
       binding: (env) => env.RATE_LIMIT_APPROVE,
