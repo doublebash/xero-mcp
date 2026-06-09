@@ -12,6 +12,9 @@ interface RawContact {
   TaxNumber?: string;
   Addresses?: Array<{
     AddressType?: string;
+    AddressLine1?: string;
+    AddressLine2?: string;
+    AddressLine3?: string;
     City?: string;
     Region?: string;
     PostalCode?: string;
@@ -49,6 +52,9 @@ export function sanitizeContact(c: unknown): unknown {
     status: contact.ContactStatus,
     addresses: contact.Addresses?.map(a => ({
       type: a.AddressType,
+      line1: a.AddressLine1 ?? null,
+      line2: a.AddressLine2 ?? null,
+      line3: a.AddressLine3 ?? null,
       city: a.City ?? null,
       region: a.Region ?? null,
       postcode: a.PostalCode ?? null,

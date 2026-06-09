@@ -67,6 +67,19 @@ const lineItemSchema = z.object({
 });
 type LineItemInput = z.infer<typeof lineItemSchema>;
 
+const addressInputSchema = z
+  .object({
+    line1: z.string().max(500).optional(),
+    line2: z.string().max(500).optional(),
+    line3: z.string().max(500).optional(),
+    city: z.string().max(255).optional(),
+    region: z.string().max(255).optional(),
+    postcode: z.string().max(50).optional(),
+    country: z.string().max(50).optional(),
+  })
+  .strict();
+type AddressInput = z.infer<typeof addressInputSchema>;
+
 // ── Helpers (preserved from v1) ────────────────────────────────────────────────
 
 function normaliseLineAmountTypes(
@@ -177,6 +190,153 @@ async function createContactImpl(
   const contact = data.Contacts?.[0];
   if (!contact) return "Contact created but no data returned.";
   return `Contact created:\n${JSON.stringify(sanitizeContact(contact), null, 2)}`;
+}
+
+interface ExistingAddress {
+  AddressType?: string;
+  AddressLine1?: string;
+  AddressLine2?: string;
+  AddressLine3?: string;
+  City?: string;
+  Region?: string;
+  PostalCode?: string;
+  Country?: string;
+}
+
+interface ExistingPhone {
+  PhoneType?: string;
+  PhoneNumber?: string;
+  PhoneAreaCode?: string;
+  PhoneCountryCode?: string;
+}
+
+function buildMergedAddress(
+  type: "STREET" | "POBOX",
+  existing: ExistingAddress | undefined,
+  input: AddressInput,
+): Record<string, string> {
+  const result: Record<string, string> = { AddressType: type };
+  const setIfDefined = (key: string, value: string | undefined): void => {
+    if (value !== undefined) result[key] = value;
+  };
+  setIfDefined("AddressLine1", input.line1 ?? existing?.AddressLine1);
+  setIfDefined("AddressLine2", input.line2 ?? existing?.AddressLine2);
+  setIfDefined("AddressLine3", input.line3 ?? existing?.AddressLine3);
+  setIfDefined("City", input.city ?? existing?.City);
+  setIfDefined("Region", input.region ?? existing?.Region);
+  setIfDefined("PostalCode", input.postcode ?? existing?.PostalCode);
+  setIfDefined("Country", input.country ?? existing?.Country);
+  return result;
+}
+
+function preserveAddress(addr: ExistingAddress): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (addr.AddressType !== undefined) result.AddressType = addr.AddressType;
+  if (addr.AddressLine1 !== undefined) result.AddressLine1 = addr.AddressLine1;
+  if (addr.AddressLine2 !== undefined) result.AddressLine2 = addr.AddressLine2;
+  if (addr.AddressLine3 !== undefined) result.AddressLine3 = addr.AddressLine3;
+  if (addr.City !== undefined) result.City = addr.City;
+  if (addr.Region !== undefined) result.Region = addr.Region;
+  if (addr.PostalCode !== undefined) result.PostalCode = addr.PostalCode;
+  if (addr.Country !== undefined) result.Country = addr.Country;
+  return result;
+}
+
+async function updateContactImpl(
+  env: Env,
+  args: {
+    contact_id: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    account_number?: string;
+    street_address?: AddressInput;
+    billing_address?: AddressInput;
+  },
+): Promise<string> {
+  const hasUpdate =
+    args.name !== undefined ||
+    args.email !== undefined ||
+    args.phone !== undefined ||
+    args.account_number !== undefined ||
+    args.street_address !== undefined ||
+    args.billing_address !== undefined;
+  if (!hasUpdate) {
+    throw ToolError.validation("No fields provided to update");
+  }
+
+  // Fetch first so we can merge instead of overwriting fields the caller did not supply.
+  const existingResp = (await xeroGet(
+    `/Contacts/${encodeURIComponent(args.contact_id)}`,
+    env,
+  )) as {
+    Contacts?: Array<{ Phones?: ExistingPhone[]; Addresses?: ExistingAddress[] }>;
+  };
+  const existing = existingResp.Contacts?.[0];
+  if (!existing) {
+    throw ToolError.validation(`Contact ${args.contact_id} not found`);
+  }
+
+  const payload: Record<string, unknown> = { ContactID: args.contact_id };
+  if (args.name !== undefined) payload.Name = args.name;
+  if (args.email !== undefined) payload.EmailAddress = args.email;
+  if (args.account_number !== undefined) payload.AccountNumber = args.account_number;
+
+  if (args.phone !== undefined) {
+    const preserved = (existing.Phones ?? [])
+      .filter((p) => p.PhoneType !== "DEFAULT")
+      .map((p) => {
+        const phone: Record<string, string> = {};
+        if (p.PhoneType !== undefined) phone.PhoneType = p.PhoneType;
+        if (p.PhoneNumber !== undefined) phone.PhoneNumber = p.PhoneNumber;
+        if (p.PhoneAreaCode !== undefined) phone.PhoneAreaCode = p.PhoneAreaCode;
+        if (p.PhoneCountryCode !== undefined) phone.PhoneCountryCode = p.PhoneCountryCode;
+        return phone;
+      });
+    preserved.push({ PhoneType: "DEFAULT", PhoneNumber: args.phone });
+    payload.Phones = preserved;
+  }
+
+  if (args.street_address !== undefined || args.billing_address !== undefined) {
+    const existingAddrs = existing.Addresses ?? [];
+    const merged: Array<Record<string, string>> = [];
+
+    // Preserve any address types we don't touch (rare for Xero contacts, but safe).
+    for (const addr of existingAddrs) {
+      if (addr.AddressType !== "STREET" && addr.AddressType !== "POBOX") {
+        merged.push(preserveAddress(addr));
+      }
+    }
+
+    const existingStreet = existingAddrs.find((a) => a.AddressType === "STREET");
+    if (args.street_address !== undefined) {
+      merged.push(buildMergedAddress("STREET", existingStreet, args.street_address));
+    } else if (existingStreet) {
+      merged.push(preserveAddress(existingStreet));
+    }
+
+    const existingPobox = existingAddrs.find((a) => a.AddressType === "POBOX");
+    if (args.billing_address !== undefined) {
+      merged.push(buildMergedAddress("POBOX", existingPobox, args.billing_address));
+    } else if (existingPobox) {
+      merged.push(preserveAddress(existingPobox));
+    }
+
+    payload.Addresses = merged;
+  }
+
+  await xeroPost(`/Contacts/${encodeURIComponent(args.contact_id)}`, env, {
+    Contacts: [payload],
+  });
+
+  // Read-back verification — same path as get_contact so Hermes sees the merged result.
+  const verifyResp = (await xeroGet(
+    `/Contacts/${encodeURIComponent(args.contact_id)}`,
+    env,
+  )) as { Contacts?: unknown[] };
+  const updated = verifyResp.Contacts?.[0];
+  if (!updated) return "Contact updated but verification fetch returned no data.";
+  return `Contact updated:\n${JSON.stringify(sanitizeContact(updated), null, 2)}`;
 }
 
 async function listAccountsImpl(env: Env, args: { type?: string }): Promise<string> {
@@ -441,6 +601,21 @@ export const xeroTools = defineTools<Env>({
     description:
       "Create a new contact in Xero. Defaults to a customer (is_customer=true) unless you say otherwise.",
     handler: (env, args) => createContactImpl(env, args),
+  },
+
+  update_contact: {
+    schema: z.object({
+      contact_id: uuidString,
+      name: z.string().min(1).max(200).optional(),
+      email: z.string().email().max(256).optional(),
+      phone: z.string().min(1).max(64).optional(),
+      account_number: z.string().min(1).max(64).optional(),
+      street_address: addressInputSchema.optional(),
+      billing_address: addressInputSchema.optional(),
+    }),
+    description:
+      "Update an existing Xero contact by contact_id. Only the fields you supply are changed; everything else (other phone types, the address type you didn't touch) is preserved by re-fetching first and merging. street_address maps to Xero AddressType=STREET; billing_address maps to AddressType=POBOX. Returns the updated contact via a read-back fetch so the change can be verified.",
+    handler: (env, args) => updateContactImpl(env, args),
   },
 
   list_accounts: {
