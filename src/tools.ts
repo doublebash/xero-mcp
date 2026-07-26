@@ -25,12 +25,16 @@ const VALID_INVOICE_STATUSES = ["DRAFT", "SUBMITTED", "AUTHORISED", "PAID", "VOI
 const VALID_LINE_AMOUNT_TYPES = ["Exclusive", "Inclusive", "NoTax"] as const;
 type LineAmountType = (typeof VALID_LINE_AMOUNT_TYPES)[number];
 
+// Xero AccountType values. Deduplicated — EQUITY, EXPENSE and REVENUE each appeared
+// twice, which shipped duplicate options into the JSON schema the model reads.
+//
+// TODO(verify): "ASSET" is likely not a real Xero AccountType — Xero groups assets under
+// CURRENT / FIXED / NONCURRENT / PREPAYMENT / INVENTORY and uses "Assets" only as a display
+// category. Left in place pending a check against
+// https://developer.xero.com/documentation/api/accounting/types — if confirmed invalid,
+// drop it so the model can't pick a value Xero will always reject.
 const ACCOUNT_TYPES = [
-  "REVENUE",
-  "EXPENSE",
   "ASSET",
-  "LIABILITY",
-  "EQUITY",
   "BANK",
   "CURRENT",
   "CURRLIAB",
@@ -40,6 +44,7 @@ const ACCOUNT_TYPES = [
   "EXPENSE",
   "FIXED",
   "INVENTORY",
+  "LIABILITY",
   "NONCURRENT",
   "OTHERINCOME",
   "OVERHEADS",
@@ -56,7 +61,22 @@ const ACCOUNT_TYPES = [
 
 // ── Zod helpers ────────────────────────────────────────────────────────────────
 
-const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD").max(10);
+// Shape check plus a real-calendar check. The regex alone accepts 9999-99-99 and
+// 2025-02-30, which Xero rejects with an opaque upstream error — better to fail here
+// with a message that names the actual problem.
+const dateString = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD")
+  .max(10)
+  .refine((value) => {
+    const [y, m, d] = value.split("-").map(Number) as [number, number, number];
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    // Round-trip guard catches month overflow (e.g. 2025-02-30 → 2025-03-02).
+    return (
+      parsed.getUTCFullYear() === y && parsed.getUTCMonth() === m - 1 && parsed.getUTCDate() === d
+    );
+  }, "not a real calendar date");
 
 const lineItemSchema = z.object({
   description: z.string().min(1).max(4000),
@@ -130,8 +150,12 @@ function mapLineItem(item: LineItemInput): Record<string, unknown> {
 // ── Name-filter sanitisation (defence in depth) ────────────────────────────────
 // listContacts builds a Xero where-clause from the `name` arg. We strip characters
 // that have meaning to Xero's query DSL so even an LLM-injected value can't break out.
+// Backslash is stripped too: without it a trailing "\" yields Name.Contains("abc\"),
+// where the escaped quote leaves the string unterminated and Xero 400s the whole query.
+// Not an injection path (every operator character is already removed) but it turns a
+// legitimate search for a name ending in a backslash into an opaque upstream error.
 function safeNameFilter(value: string): string {
-  return value.replace(/["()&|=<>]/g, "").slice(0, 100);
+  return value.replace(/["()&|=<>\\]/g, "").slice(0, 100);
 }
 
 // ── Per-tool implementations ───────────────────────────────────────────────────
@@ -242,7 +266,53 @@ function preserveAddress(addr: ExistingAddress): Record<string, string> {
   return result;
 }
 
+// ── Per-contact update serialisation ───────────────────────────────────────────
+//
+// `updateContact` is read-modify-write: it fetches the contact, merges the caller's
+// fields over the existing phones/addresses, and writes the whole array back. Xero has
+// no conditional-write primitive for contacts, so two overlapping updates that BOTH
+// touch phones (or both touch addresses) will each merge against the same baseline and
+// the second write silently discards the first.
+//
+// That is reachable in normal use because the model batches independent tool calls into
+// a single request block. Chaining per contact_id makes those land in sequence, so each
+// one merges against the previous one's result.
+//
+// Scope: this is an in-isolate chain. Cloudflare may route concurrent requests to
+// different isolates, in which case the race is narrowed but not eliminated — fully
+// closing it needs a Durable Object keyed by contact_id.
+const contactUpdateChain = new Map<string, Promise<unknown>>();
+
+function withContactLock<T>(contactId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = contactUpdateChain.get(contactId) ?? Promise.resolve();
+  // `.then(fn, fn)` so a failed predecessor does not wedge the queue for this contact.
+  const result = previous.then(fn, fn);
+  const tail: Promise<unknown> = result
+    .catch(() => undefined)
+    .then(() => {
+      // Only the current tail clears the entry, so the map cannot grow unbounded.
+      if (contactUpdateChain.get(contactId) === tail) contactUpdateChain.delete(contactId);
+    });
+  contactUpdateChain.set(contactId, tail);
+  return result;
+}
+
 async function updateContactImpl(
+  env: Env,
+  args: {
+    contact_id: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    account_number?: string;
+    street_address?: AddressInput;
+    billing_address?: AddressInput;
+  },
+): Promise<string> {
+  return withContactLock(args.contact_id, () => updateContactUnlocked(env, args));
+}
+
+async function updateContactUnlocked(
   env: Env,
   args: {
     contact_id: string;
@@ -743,11 +813,50 @@ export const xeroTools = defineTools<Env>({
 
 export const toolDefinitions = xeroTools.toolDefinitions;
 
+/**
+ * Tools that change financial records or contact a customer.
+ *
+ * These share the 60/min RATE_LIMIT_MCP budget with every read tool, which means a
+ * model stuck in a retry loop could send dozens of real invoice emails or record
+ * duplicate payments inside a minute. They get their own, far tighter budget.
+ *
+ * Kept in sync with the tool map by a test — any new create_/update_/email_ tool that
+ * is not listed here fails the suite rather than silently bypassing the budget.
+ */
+export const MUTATING_TOOLS: ReadonlySet<string> = new Set([
+  "create_contact",
+  "update_contact",
+  "create_invoice",
+  "update_invoice",
+  "email_invoice",
+  "create_payment",
+  "create_bank_transaction",
+]);
+
+async function enforceWriteBudget(env: Env, name: string): Promise<void> {
+  const limiter = env.RATE_LIMIT_WRITE;
+  // Fail open when the binding is absent or unavailable, matching the toolkit's
+  // createRateLimit behaviour — a broken limiter must not take the server down.
+  if (!limiter) return;
+  try {
+    const { success } = await limiter.limit({ key: "write" });
+    if (success) return;
+  } catch {
+    return;
+  }
+  throw new ToolError({
+    userMessage: `Too many write operations in a short window — "${name}" was NOT performed. Wait a minute and try again.`,
+    internalMessage: `write budget exceeded on ${name}`,
+    status: 429,
+  });
+}
+
 export async function dispatchToolCall(
   env: Env,
   name: string,
   args: unknown,
 ): Promise<string> {
+  if (MUTATING_TOOLS.has(name)) await enforceWriteBudget(env, name);
   // Per-tool implementations return strings; defineTools dispatches and returns unknown.
   const result = await xeroTools.dispatch(env, name, args);
   return typeof result === "string" ? result : JSON.stringify(result, null, 2);

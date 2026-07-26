@@ -16,6 +16,6 @@
 		"noUncheckedIndexedAccess": true,
 		"types": ["@cloudflare/workers-types"]
 	},
-	"exclude": ["test"],
-	"include": ["src/**/*.ts"]
+	"exclude": ["node_modules"],
+	"include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
 }

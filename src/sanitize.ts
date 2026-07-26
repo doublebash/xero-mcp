@@ -1,3 +1,37 @@
+import { ToolError } from "@bashco/mcp-toolkit";
+
+// ── Numeric coercion ───────────────────────────────────────────────────────────
+//
+// Every sanitizer casts an unvalidated Xero response straight to its Raw interface, so
+// a field that Xero renames or retypes would previously fall through `?? null` and be
+// reported as "no value". For an accounting tool that is the worst failure mode there
+// is: Claude confidently tells you an invoice total is null (or zero) when the money is
+// genuinely there. `money()` closes that path — absent stays null, numeric strings are
+// normalised, and anything else raises instead of quietly reporting a wrong figure.
+
+function money(value: unknown, field: string): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new ToolError({
+        userMessage: `Xero returned a non-finite value for ${field}. Refusing to report a figure that may be wrong.`,
+        internalMessage: `sanitize: non-finite number for ${field}: ${String(value)}`,
+        status: 502,
+      });
+    }
+    return value;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  throw new ToolError({
+    userMessage: `Xero returned an unexpected value for ${field}. Refusing to report a figure that may be wrong.`,
+    internalMessage: `sanitize: expected number for ${field}, got ${typeof value}: ${JSON.stringify(value)}`,
+    status: 502,
+  });
+}
+
 // ── Contacts ───────────────────────────────────────────────────────────────────
 
 interface RawContact {
@@ -91,13 +125,15 @@ export function sanitizeAccountList(items: unknown[]): unknown[] {
 
 // ── Invoices ───────────────────────────────────────────────────────────────────
 
+// Money-bearing fields are typed `unknown` on purpose: they come off an unvalidated
+// upstream response and must go through `money()` rather than being trusted as numbers.
 interface RawLineItem {
   Description?: string;
-  Quantity?: number;
-  UnitAmount?: number;
+  Quantity?: unknown;
+  UnitAmount?: unknown;
   AccountCode?: string;
   TaxType?: string;
-  LineAmount?: number;
+  LineAmount?: unknown;
 }
 
 interface RawInvoice {
@@ -108,11 +144,11 @@ interface RawInvoice {
   Contact?: { ContactID?: string; Name?: string };
   Date?: string;
   DueDate?: string;
-  SubTotal?: number;
-  TotalTax?: number;
-  Total?: number;
-  AmountDue?: number;
-  AmountPaid?: number;
+  SubTotal?: unknown;
+  TotalTax?: unknown;
+  Total?: unknown;
+  AmountDue?: unknown;
+  AmountPaid?: unknown;
   CurrencyCode?: string;
   Reference?: string;
   LineItems?: RawLineItem[];
@@ -128,8 +164,8 @@ export function sanitizeInvoiceList(items: unknown[]): unknown[] {
     contactId: inv.Contact?.ContactID ?? null,
     date: inv.Date ? parseXeroDate(inv.Date) : null,
     dueDate: inv.DueDate ? parseXeroDate(inv.DueDate) : null,
-    total: inv.Total ?? null,
-    amountDue: inv.AmountDue ?? null,
+    total: money(inv.Total, 'Invoice.Total'),
+    amountDue: money(inv.AmountDue, 'Invoice.AmountDue'),
     currency: inv.CurrencyCode ?? 'NZD',
   }));
 }
@@ -147,17 +183,17 @@ export function sanitizeInvoice(inv: unknown): unknown {
     dueDate: i.DueDate ? parseXeroDate(i.DueDate) : null,
     reference: i.Reference ?? null,
     currency: i.CurrencyCode ?? 'NZD',
-    subTotal: i.SubTotal ?? null,
-    totalTax: i.TotalTax ?? null,
-    total: i.Total ?? null,
-    amountDue: i.AmountDue ?? null,
-    amountPaid: i.AmountPaid ?? null,
+    subTotal: money(i.SubTotal, 'Invoice.SubTotal'),
+    totalTax: money(i.TotalTax, 'Invoice.TotalTax'),
+    total: money(i.Total, 'Invoice.Total'),
+    amountDue: money(i.AmountDue, 'Invoice.AmountDue'),
+    amountPaid: money(i.AmountPaid, 'Invoice.AmountPaid'),
     lineItems: i.LineItems?.map(l => ({
       description: l.Description ?? null,
-      quantity: l.Quantity ?? null,
-      unitAmount: l.UnitAmount ?? null,
+      quantity: money(l.Quantity, 'LineItem.Quantity'),
+      unitAmount: money(l.UnitAmount, 'LineItem.UnitAmount'),
       accountCode: l.AccountCode ?? null,
-      lineAmount: l.LineAmount ?? null,
+      lineAmount: money(l.LineAmount, 'LineItem.LineAmount'),
     })) ?? [],
   };
 }
@@ -170,7 +206,7 @@ interface RawBankTransaction {
   Status?: string;
   Contact?: { Name?: string };
   Date?: string;
-  Total?: number;
+  Total?: unknown;
   IsReconciled?: boolean;
   Reference?: string;
   BankAccount?: { Name?: string; Code?: string };
@@ -183,7 +219,7 @@ export function sanitizeBankTransactionList(items: unknown[]): unknown[] {
     status: t.Status,
     contact: t.Contact?.Name ?? null,
     date: t.Date ? parseXeroDate(t.Date) : null,
-    total: t.Total ?? null,
+    total: money(t.Total, 'BankTransaction.Total'),
     isReconciled: t.IsReconciled ?? false,
     reference: t.Reference ?? null,
     bankAccount: t.BankAccount?.Name ?? null,
@@ -193,8 +229,8 @@ export function sanitizeBankTransactionList(items: unknown[]): unknown[] {
 interface RawBankTransactionDetail extends RawBankTransaction {
   Contact?: { ContactID?: string; Name?: string };
   BankAccount?: { AccountID?: string; Code?: string; Name?: string };
-  SubTotal?: number;
-  TotalTax?: number;
+  SubTotal?: unknown;
+  TotalTax?: unknown;
   CurrencyCode?: string;
   LineAmountTypes?: string;
   LineItems?: RawLineItem[];
@@ -217,17 +253,17 @@ export function sanitizeBankTransaction(t: unknown): unknown {
     reference: txn.Reference ?? null,
     currency: txn.CurrencyCode ?? 'NZD',
     lineAmountTypes: txn.LineAmountTypes ?? null,
-    subTotal: txn.SubTotal ?? null,
-    totalTax: txn.TotalTax ?? null,
-    total: txn.Total ?? null,
+    subTotal: money(txn.SubTotal, 'BankTransaction.SubTotal'),
+    totalTax: money(txn.TotalTax, 'BankTransaction.TotalTax'),
+    total: money(txn.Total, 'BankTransaction.Total'),
     isReconciled: txn.IsReconciled ?? false,
     lineItems: txn.LineItems?.map(l => ({
       description: l.Description ?? null,
-      quantity: l.Quantity ?? null,
-      unitAmount: l.UnitAmount ?? null,
+      quantity: money(l.Quantity, 'LineItem.Quantity'),
+      unitAmount: money(l.UnitAmount, 'LineItem.UnitAmount'),
       accountCode: l.AccountCode ?? null,
       taxType: l.TaxType ?? null,
-      lineAmount: l.LineAmount ?? null,
+      lineAmount: money(l.LineAmount, 'LineItem.LineAmount'),
     })) ?? [],
   };
 }
@@ -237,12 +273,12 @@ export function sanitizeBankTransaction(t: unknown): unknown {
 interface RawPayment {
   PaymentID?: string;
   Date?: string;
-  Amount?: number;
+  Amount?: unknown;
   Reference?: string;
   Status?: string;
   PaymentType?: string;
   IsReconciled?: boolean;
-  CurrencyRate?: number;
+  CurrencyRate?: unknown;
   Invoice?: { InvoiceID?: string; InvoiceNumber?: string };
   Account?: { AccountID?: string; Code?: string; Name?: string };
 }
@@ -254,7 +290,7 @@ export function sanitizePayment(p: unknown): unknown {
     paymentType: pay.PaymentType ?? null,
     status: pay.Status ?? null,
     date: pay.Date ? parseXeroDate(pay.Date) : null,
-    amount: pay.Amount ?? null,
+    amount: money(pay.Amount, 'Payment.Amount'),
     reference: pay.Reference ?? null,
     isReconciled: pay.IsReconciled ?? false,
     invoice: {
@@ -320,28 +356,39 @@ interface RawReport {
   Rows?: ReportRow[];
 }
 
-function formatReportRows(rows: ReportRow[], indent = 0): string {
+// Returns an array of lines rather than a joined string.
+//
+// The previous version returned a string and recursed with
+// `lines.push(...formatReportRows(row.Rows, indent + 1))` — spreading a *string* pushes
+// it one character at a time, so every character inside a report Section ended up on
+// its own line. That mangled every P&L and Balance Sheet that had section rows, which
+// is all of them. Keeping the recursion in array-space removes the trap entirely.
+function collectReportRows(rows: ReportRow[], indent: number): string[] {
   const lines: string[] = [];
   const pad = '  '.repeat(indent);
+  const renderCells = (cells: Array<{ Value?: string | number }>): string =>
+    pad + cells.map(c => String(c.Value ?? '').padEnd(30)).join('');
 
   for (const row of rows) {
     if (row.RowType === 'Header' && row.Cells) {
-      lines.push(pad + row.Cells.map(c => String(c.Value ?? '').padEnd(30)).join(''));
+      lines.push(renderCells(row.Cells));
       lines.push(pad + '-'.repeat(60));
     } else if (row.RowType === 'Section') {
       if (row.Title) lines.push(`\n${pad}${row.Title}`);
-      if (row.Rows) lines.push(...formatReportRows(row.Rows, indent + 1));
+      if (row.Rows) lines.push(...collectReportRows(row.Rows, indent + 1));
     } else if (row.RowType === 'Row' && row.Cells) {
-      const cells = row.Cells.map(c => String(c.Value ?? '').padEnd(30));
-      lines.push(pad + cells.join(''));
+      lines.push(renderCells(row.Cells));
     } else if (row.RowType === 'SummaryRow' && row.Cells) {
       lines.push(pad + '-'.repeat(60));
-      const cells = row.Cells.map(c => String(c.Value ?? '').padEnd(30));
-      lines.push(pad + cells.join(''));
+      lines.push(renderCells(row.Cells));
     }
   }
 
-  return lines.join('\n');
+  return lines;
+}
+
+function formatReportRows(rows: ReportRow[], indent = 0): string {
+  return collectReportRows(rows, indent).join('\n');
 }
 
 export function sanitizeReport(data: unknown): string {
@@ -363,12 +410,19 @@ export function sanitizeReport(data: unknown): string {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
+/** Largest absolute epoch-ms value the ECMAScript Date type can represent. */
+const MAX_TIMESTAMP_MS = 8.64e15;
+
 // Xero dates come as "/Date(1234567890000+0000)/" — convert to ISO string
-function parseXeroDate(xeroDate: string): string {
+export function parseXeroDate(xeroDate: string): string {
   const match = xeroDate.match(/\/Date\((-?\d+)/);
   if (!match || match[1] === undefined) return xeroDate;
   const ms = parseInt(match[1], 10);
-  if (!Number.isFinite(ms)) return xeroDate;
+  // `Number.isFinite` alone is not enough: parseInt("9999999999999999999") is 1e19,
+  // which is finite but outside Date's range, and `new Date(1e19).toISOString()`
+  // throws RangeError. A sanitizer must degrade to the raw value, never throw and
+  // take the whole tool call down with it.
+  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_TIMESTAMP_MS) return xeroDate;
   const iso = new Date(ms).toISOString().split('T')[0];
   return iso ?? xeroDate;
 }

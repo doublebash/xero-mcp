@@ -96,6 +96,16 @@ const oauthStartRateLimit = createRateLimit<Env>({
   bucketName: "oauth_start",
 });
 
+// /callback is in PUBLIC_PATHS, so the bearer middleware does not run on it. The state
+// cookie below is a CSRF defence for the legitimate browser flow, not an access gate —
+// a caller sets its own cookie and passes that check trivially. Without a limiter,
+// anyone could loop this endpoint and make the worker hammer Xero's identity endpoint
+// with the app's real client credentials, risking upstream throttling of the app.
+const callbackRateLimit = createRateLimit<Env>({
+  binding: (env) => env.RATE_LIMIT_CALLBACK,
+  bucketName: "callback",
+});
+
 app.get("/oauth/start", (c) => c.html(oauthStartForm()));
 
 app.post("/oauth/start", oauthStartRateLimit, async (c) => {
@@ -127,7 +137,7 @@ app.post("/oauth/start", oauthStartRateLimit, async (c) => {
   });
 });
 
-app.get("/callback", async (c) => {
+app.get("/callback", callbackRateLimit, async (c) => {
   const url = new URL(c.req.url);
   const code = url.searchParams.get("code");
   const returnedState = url.searchParams.get("state");

@@ -4,6 +4,17 @@ import type { Env, XeroTokenData } from "./types.js";
 const TOKENS_KEY = "xero_tokens";
 const ENCRYPTION_NAMESPACE = "xero-mcp-v2";
 
+/**
+ * How early we consider an access token due for refresh.
+ *
+ * Deliberately one minute LARGER than the toolkit's own 5-minute skew. `getAuthContext`
+ * uses this to decide whether it can skip the store's `getValidAccessToken()` round trip;
+ * erring larger means we only ever hand back a token the toolkit would also consider
+ * fresh. If the toolkit's default ever changes, the worst case here is one extra KV read,
+ * never a stale token.
+ */
+const REFRESH_SKEW_MS = 6 * 60 * 1000;
+
 export const SCOPES = [
   "openid",
   "profile",
@@ -66,6 +77,32 @@ export async function getValidAccessToken(env: Env): Promise<string> {
   } catch {
     throw new Error("Not authenticated. Visit /oauth/start to reconnect Xero.");
   }
+}
+
+/**
+ * Single-read accessor for the two things every Xero call needs: a usable access token
+ * and the tenant ID.
+ *
+ * Previously `xeroRequest` called `getTokens()` (for the tenant) and then
+ * `getValidAccessToken()` (for the token), and since the store caches nothing that was
+ * two KV reads plus two AES-GCM decrypts on every single tool call. On the common path
+ * — token still fresh — this does one of each. The refresh path still delegates to the
+ * store so the KV-backed single-flight refresh lock is preserved.
+ */
+export async function getAuthContext(
+  env: Env,
+): Promise<{ accessToken: string; tenantId: string } | null> {
+  const store = makeStore(env);
+  const tokens = (await store.getTokens()) as XeroTokenData | null;
+  if (!tokens) return null;
+
+  if (Date.now() < tokens.expires_at - REFRESH_SKEW_MS) {
+    return { accessToken: tokens.access_token, tenantId: tokens.tenant_id };
+  }
+
+  // Due for refresh — hand off to the store so the refresh lock applies.
+  const accessToken = await store.getValidAccessToken();
+  return { accessToken, tenantId: tokens.tenant_id };
 }
 
 export async function getTenantId(env: Env): Promise<string> {

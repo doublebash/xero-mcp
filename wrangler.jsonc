@@ -27,7 +27,13 @@
 			{ "name": "RATE_LIMIT_TOKEN",       "type": "ratelimit", "namespace_id": "2002", "simple": { "limit": 10, "period": 60 } },
 			{ "name": "RATE_LIMIT_REGISTER",    "type": "ratelimit", "namespace_id": "2003", "simple": { "limit": 10, "period": 60 } },
 			{ "name": "RATE_LIMIT_MCP",         "type": "ratelimit", "namespace_id": "2004", "simple": { "limit": 60, "period": 60 } },
-			{ "name": "RATE_LIMIT_OAUTH_START", "type": "ratelimit", "namespace_id": "2005", "simple": { "limit": 5,  "period": 60 } }
+			{ "name": "RATE_LIMIT_OAUTH_START", "type": "ratelimit", "namespace_id": "2005", "simple": { "limit": 5,  "period": 60 } },
+			// /callback is public (Xero redirects the browser there unauthenticated) and fires two
+			// outbound requests to Xero per hit, carrying the app's client credentials.
+			{ "name": "RATE_LIMIT_CALLBACK",    "type": "ratelimit", "namespace_id": "2006", "simple": { "limit": 10, "period": 60 } },
+			// Mutating tools only — create/update invoices and contacts, record payments and bank
+			// transactions, email invoices. Deliberately far below the 60/min shared read budget.
+			{ "name": "RATE_LIMIT_WRITE",       "type": "ratelimit", "namespace_id": "2007", "simple": { "limit": 10, "period": 60 } }
 		]
 	}
 }

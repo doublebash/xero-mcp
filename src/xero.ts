@@ -1,5 +1,5 @@
 import { ToolError, createUpstreamClient } from "@bashco/mcp-toolkit";
-import { getTokens, getValidAccessToken } from "./auth.js";
+import { getAuthContext } from "./auth.js";
 import type { Env } from "./types.js";
 
 const XERO_API_BASE = "https://api.xero.com/api.xro/2.0";
@@ -11,22 +11,21 @@ async function xeroRequest(
   body?: unknown,
   queryParams?: Record<string, string>,
 ): Promise<unknown> {
-  const tokens = await getTokens(env);
-  if (!tokens) {
+  const auth = await getAuthContext(env);
+  if (!auth) {
     throw new ToolError({
       userMessage: "Xero is not connected. Visit /oauth/start to authorise.",
       internalMessage: "xeroRequest: no tokens stored",
       status: 401,
     });
   }
-  const token = await getValidAccessToken(env);
 
   const client = createUpstreamClient({
     upstreamName: "Xero",
     baseUrl: XERO_API_BASE,
     buildHeaders: async () => ({
-      Authorization: `Bearer ${token}`,
-      "xero-tenant-id": tokens.tenant_id,
+      Authorization: `Bearer ${auth.accessToken}`,
+      "xero-tenant-id": auth.tenantId,
       Accept: "application/json",
     }),
   });
