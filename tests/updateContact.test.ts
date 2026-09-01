@@ -16,7 +16,10 @@ const CONTACT_ID = "11111111-2222-3333-4444-555555555555";
 interface XeroContact {
   ContactID?: string;
   Name?: string;
+  FirstName?: string;
+  LastName?: string;
   EmailAddress?: string;
+  TaxNumber?: string;
   Phones?: Array<Record<string, string>>;
   Addresses?: Array<Record<string, string>>;
 }
@@ -117,6 +120,44 @@ describe("update_contact scalar merging", () => {
     expect(out).toContain("Acme Ltd");
     // One read for the baseline, one read-back after the write.
     expect(mocks.xeroGet).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("update_contact new scalar fields", () => {
+  it("sends TaxNumber, FirstName and LastName when supplied", async () => {
+    installContactStore({ ContactID: CONTACT_ID, Name: "Jane Doe" });
+    await dispatchToolCall(makeEnv(), "update_contact", {
+      contact_id: CONTACT_ID,
+      tax_number: "123-456-789",
+      first_name: "Jane",
+      last_name: "Doe",
+    });
+    const payload = lastPostPayload();
+    expect(payload.TaxNumber).toBe("123-456-789");
+    expect(payload.FirstName).toBe("Jane");
+    expect(payload.LastName).toBe("Doe");
+    expect(payload.Name).toBeUndefined();
+  });
+
+  // Each new field has to join the hasUpdate check too, or an update that supplies only
+  // one of them is rejected as empty before it reaches Xero.
+  it.each(["tax_number", "first_name", "last_name"])(
+    "treats %s on its own as a real update",
+    async (field) => {
+      installContactStore({ ContactID: CONTACT_ID, Name: "Jane Doe" });
+      await expect(
+        dispatchToolCall(makeEnv(), "update_contact", { contact_id: CONTACT_ID, [field]: "x" }),
+      ).resolves.toContain("Contact updated");
+    },
+  );
+
+  it("leaves the new fields out of the payload when not supplied", async () => {
+    installContactStore({ ContactID: CONTACT_ID, Name: "Jane Doe" });
+    await dispatchToolCall(makeEnv(), "update_contact", { contact_id: CONTACT_ID, name: "J" });
+    const payload = lastPostPayload();
+    expect(payload).not.toHaveProperty("TaxNumber");
+    expect(payload).not.toHaveProperty("FirstName");
+    expect(payload).not.toHaveProperty("LastName");
   });
 });
 

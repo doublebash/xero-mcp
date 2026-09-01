@@ -147,6 +147,26 @@ describe("sanitizeContactList", () => {
     expect(out?.phone).toBeNull();
   });
 
+  it("exposes FirstName/LastName so a person contact can be read back", () => {
+    const out = sanitizeContact({
+      ContactID: "c1",
+      Name: "Jane Doe",
+      FirstName: "Jane",
+      LastName: "Doe",
+    }) as { firstName: string | null; lastName: string | null };
+    expect(out.firstName).toBe("Jane");
+    expect(out.lastName).toBe("Doe");
+  });
+
+  it("nulls FirstName/LastName for an organisation contact that has neither", () => {
+    const out = sanitizeContact({ ContactID: "c1", Name: "Acme Ltd" }) as {
+      firstName: string | null;
+      lastName: string | null;
+    };
+    expect(out.firstName).toBeNull();
+    expect(out.lastName).toBeNull();
+  });
+
   it("defaults isCustomer/isSupplier to false rather than undefined", () => {
     const [out] = sanitizeContactList([{ ContactID: "c1" }]) as Array<{
       isCustomer: boolean;

@@ -200,6 +200,11 @@ async function createContactImpl(
     email?: string;
     phone?: string;
     account_number?: string;
+    tax_number?: string;
+    first_name?: string;
+    last_name?: string;
+    street_address?: AddressInput;
+    billing_address?: AddressInput;
   },
 ): Promise<string> {
   const payload: Record<string, unknown> = {
@@ -208,6 +213,22 @@ async function createContactImpl(
   if (args.email) payload.EmailAddress = args.email;
   if (args.phone) payload.Phones = [{ PhoneType: "DEFAULT", PhoneNumber: args.phone }];
   if (args.account_number) payload.AccountNumber = args.account_number;
+  if (args.tax_number) payload.TaxNumber = args.tax_number;
+  if (args.first_name) payload.FirstName = args.first_name;
+  if (args.last_name) payload.LastName = args.last_name;
+
+  // No merge step here, unlike update: a new contact has no existing addresses to
+  // preserve, so buildMergedAddress just maps the input onto Xero's field names.
+  if (args.street_address !== undefined || args.billing_address !== undefined) {
+    const addresses: Array<Record<string, string>> = [];
+    if (args.street_address !== undefined) {
+      addresses.push(buildMergedAddress("STREET", undefined, args.street_address));
+    }
+    if (args.billing_address !== undefined) {
+      addresses.push(buildMergedAddress("POBOX", undefined, args.billing_address));
+    }
+    payload.Addresses = addresses;
+  }
 
   const data = (await xeroPost("/Contacts", env, { Contacts: [payload] })) as {
     Contacts?: unknown[];
@@ -306,6 +327,9 @@ async function updateContactImpl(
     email?: string;
     phone?: string;
     account_number?: string;
+    tax_number?: string;
+    first_name?: string;
+    last_name?: string;
     street_address?: AddressInput;
     billing_address?: AddressInput;
   },
@@ -321,6 +345,9 @@ async function updateContactUnlocked(
     email?: string;
     phone?: string;
     account_number?: string;
+    tax_number?: string;
+    first_name?: string;
+    last_name?: string;
     street_address?: AddressInput;
     billing_address?: AddressInput;
   },
@@ -330,6 +357,9 @@ async function updateContactUnlocked(
     args.email !== undefined ||
     args.phone !== undefined ||
     args.account_number !== undefined ||
+    args.tax_number !== undefined ||
+    args.first_name !== undefined ||
+    args.last_name !== undefined ||
     args.street_address !== undefined ||
     args.billing_address !== undefined;
   if (!hasUpdate) {
@@ -352,6 +382,9 @@ async function updateContactUnlocked(
   if (args.name !== undefined) payload.Name = args.name;
   if (args.email !== undefined) payload.EmailAddress = args.email;
   if (args.account_number !== undefined) payload.AccountNumber = args.account_number;
+  if (args.tax_number !== undefined) payload.TaxNumber = args.tax_number;
+  if (args.first_name !== undefined) payload.FirstName = args.first_name;
+  if (args.last_name !== undefined) payload.LastName = args.last_name;
 
   if (args.phone !== undefined) {
     const preserved = (existing.Phones ?? [])
@@ -671,10 +704,15 @@ export const xeroTools = defineTools<Env>({
         email: z.string().email().max(256).optional(),
         phone: z.string().min(1).max(64).optional(),
         account_number: z.string().min(1).max(64).optional(),
+        tax_number: z.string().min(1).max(50).optional(),
+        first_name: z.string().min(1).max(255).optional(),
+        last_name: z.string().min(1).max(255).optional(),
+        street_address: addressInputSchema.optional(),
+        billing_address: addressInputSchema.optional(),
       })
       .strict(),
     description:
-      "Create a new contact in Xero. Note: a contact cannot be classified as a customer or supplier at creation time. Xero derives isCustomer/isSupplier from documents raised against the contact — isCustomer flips to true on their first sales invoice (ACCREC), isSupplier on their first bill (ACCPAY). Both come back false on a brand-new contact; that is expected, not a failed write, and there is no tool or Xero screen that sets them directly.",
+      "Create a new contact in Xero, including their address in the same call. first_name/last_name are Xero's separate person-name fields, used by invoice email templates; set them alongside name for individuals. street_address maps to Xero AddressType=STREET, billing_address to AddressType=POBOX. Note: a contact cannot be classified as a customer or supplier at creation time. Xero derives isCustomer/isSupplier from documents raised against the contact — isCustomer flips to true on their first sales invoice (ACCREC), isSupplier on their first bill (ACCPAY). Both come back false on a brand-new contact; that is expected, not a failed write, and there is no tool or Xero screen that sets them directly.",
     handler: (env, args) => createContactImpl(env, args),
   },
 
@@ -685,11 +723,14 @@ export const xeroTools = defineTools<Env>({
       email: z.string().email().max(256).optional(),
       phone: z.string().min(1).max(64).optional(),
       account_number: z.string().min(1).max(64).optional(),
+      tax_number: z.string().min(1).max(50).optional(),
+      first_name: z.string().min(1).max(255).optional(),
+      last_name: z.string().min(1).max(255).optional(),
       street_address: addressInputSchema.optional(),
       billing_address: addressInputSchema.optional(),
     }),
     description:
-      "Update an existing Xero contact by contact_id. Only the fields you supply are changed; everything else (other phone types, the address type you didn't touch) is preserved by re-fetching first and merging. street_address maps to Xero AddressType=STREET; billing_address maps to AddressType=POBOX. Returns the updated contact via a read-back fetch so the change can be verified.",
+      "Update an existing Xero contact by contact_id. Only the fields you supply are changed; everything else (other phone types, the address type you didn't touch) is preserved by re-fetching first and merging. street_address maps to Xero AddressType=STREET; billing_address maps to AddressType=POBOX. Fields are set-only: supplying one overwrites it, but there is no way to clear a field back to empty. Returns the updated contact via a read-back fetch so the change can be verified.",
     handler: (env, args) => updateContactImpl(env, args),
   },
 

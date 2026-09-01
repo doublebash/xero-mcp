@@ -206,6 +206,46 @@ describe("create_contact", () => {
     expect(def?.description).toMatch(/invoice/i);
   });
 
+  it("sends TaxNumber, FirstName and LastName when supplied", async () => {
+    const payload = await payloadFor({
+      name: "Jane Doe",
+      tax_number: "123-456-789",
+      first_name: "Jane",
+      last_name: "Doe",
+    });
+    expect(payload["TaxNumber"]).toBe("123-456-789");
+    expect(payload["FirstName"]).toBe("Jane");
+    expect(payload["LastName"]).toBe("Doe");
+  });
+
+  // create previously had no address support at all, so "add this customer with their
+  // billing address" needed a create followed by an update.
+  it("sets both address types in one call", async () => {
+    const payload = await payloadFor({
+      name: "Acme",
+      street_address: { line1: "1 Queen St", city: "Auckland" },
+      billing_address: { line1: "PO Box 9", city: "Auckland" },
+    });
+    expect(payload["Addresses"]).toEqual([
+      { AddressType: "STREET", AddressLine1: "1 Queen St", City: "Auckland" },
+      { AddressType: "POBOX", AddressLine1: "PO Box 9", City: "Auckland" },
+    ]);
+  });
+
+  it("omits Addresses entirely when no address is supplied", async () => {
+    const payload = await payloadFor({ name: "Acme" });
+    expect(payload).not.toHaveProperty("Addresses");
+  });
+
+  it("rejects unknown keys inside an address", async () => {
+    await expect(
+      dispatchToolCall(makeEnv(), "create_contact", {
+        name: "Acme",
+        street_address: { line1: "1 Queen St", suburb: "Ponsonby" },
+      }),
+    ).rejects.toThrow();
+  });
+
   it("still sends the fields Xero does accept", async () => {
     const payload = await payloadFor({ name: "Acme", email: "a@b.com", phone: "555" });
     expect(payload["Name"]).toBe("Acme");

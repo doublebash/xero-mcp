@@ -37,6 +37,8 @@ function money(value: unknown, field: string): number | null {
 interface RawContact {
   ContactID?: string;
   Name?: string;
+  FirstName?: string;
+  LastName?: string;
   EmailAddress?: string;
   Phones?: Array<{ PhoneType?: string; PhoneNumber?: string }>;
   AccountNumber?: string;
@@ -74,6 +76,8 @@ export function sanitizeContact(c: unknown): unknown {
   return {
     id: contact.ContactID,
     name: contact.Name,
+    firstName: contact.FirstName ?? null,
+    lastName: contact.LastName ?? null,
     email: contact.EmailAddress ?? null,
     phones: contact.Phones?.filter(p => p.PhoneNumber).map(p => ({
       type: p.PhoneType,
