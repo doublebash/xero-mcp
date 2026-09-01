@@ -176,6 +176,44 @@ describe("list_contacts name filter", () => {
   });
 });
 
+// ── create_contact ─────────────────────────────────────────────────────────────
+
+describe("create_contact", () => {
+  async function payloadFor(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    mocks.xeroPost.mockResolvedValue({ Contacts: [{ ContactID: CONTACT_ID, Name: "Acme" }] });
+    await dispatchToolCall(makeEnv(), "create_contact", args);
+    const body = mocks.xeroPost.mock.calls[0]?.[2] as { Contacts?: Array<Record<string, unknown>> };
+    return body.Contacts?.[0] ?? {};
+  }
+
+  // Xero derives IsCustomer/IsSupplier from invoice history; both are read-only on
+  // the Contacts endpoint. Sending them made the tool look like it had a classification
+  // knob, so a false read-back looked like a failed write instead of expected behaviour.
+  it("does not send the read-only IsCustomer/IsSupplier flags", async () => {
+    const payload = await payloadFor({ name: "Acme" });
+    expect(payload).not.toHaveProperty("IsCustomer");
+    expect(payload).not.toHaveProperty("IsSupplier");
+  });
+
+  it("rejects is_customer/is_supplier rather than silently ignoring them", async () => {
+    await expect(
+      dispatchToolCall(makeEnv(), "create_contact", { name: "Acme", is_customer: true }),
+    ).rejects.toThrow();
+  });
+
+  it("tells the caller how the customer classification is actually derived", () => {
+    const def = toolDefinitions.find((d) => d.name === "create_contact");
+    expect(def?.description).toMatch(/invoice/i);
+  });
+
+  it("still sends the fields Xero does accept", async () => {
+    const payload = await payloadFor({ name: "Acme", email: "a@b.com", phone: "555" });
+    expect(payload["Name"]).toBe("Acme");
+    expect(payload["EmailAddress"]).toBe("a@b.com");
+    expect(payload["Phones"]).toEqual([{ PhoneType: "DEFAULT", PhoneNumber: "555" }]);
+  });
+});
+
 // ── Line amount types ──────────────────────────────────────────────────────────
 
 describe("line_amount_types normalisation", () => {

@@ -188,6 +188,11 @@ async function getContactImpl(env: Env, args: { contact_id: string }): Promise<s
   return JSON.stringify(sanitizeContact(contact), null, 2);
 }
 
+// Xero treats IsCustomer/IsSupplier as read-only derived state: a contact becomes a
+// customer when the first ACCREC document (invoice, credit note, prepayment, overpayment)
+// is raised against them, and a supplier on the first ACCPAY one. Posting the flags is
+// silently ignored, so we do not send them — otherwise the read-back returns false and
+// looks like a failed write.
 async function createContactImpl(
   env: Env,
   args: {
@@ -195,14 +200,10 @@ async function createContactImpl(
     email?: string;
     phone?: string;
     account_number?: string;
-    is_customer?: boolean;
-    is_supplier?: boolean;
   },
 ): Promise<string> {
   const payload: Record<string, unknown> = {
     Name: args.name,
-    IsCustomer: args.is_customer !== false,
-    IsSupplier: args.is_supplier ?? false,
   };
   if (args.email) payload.EmailAddress = args.email;
   if (args.phone) payload.Phones = [{ PhoneType: "DEFAULT", PhoneNumber: args.phone }];
@@ -655,21 +656,25 @@ export const xeroTools = defineTools<Env>({
 
   get_contact: {
     schema: z.object({ contact_id: uuidString }),
-    description: "Get full details for a single Xero contact by their ContactID (UUID).",
+    description:
+      "Get full details for a single Xero contact by their ContactID (UUID). isCustomer/isSupplier are read-only fields Xero derives from invoice history, not settable attributes.",
     handler: (env, args) => getContactImpl(env, args),
   },
 
   create_contact: {
-    schema: z.object({
-      name: z.string().min(1).max(200),
-      email: z.string().email().max(256).optional(),
-      phone: z.string().min(1).max(64).optional(),
-      account_number: z.string().min(1).max(64).optional(),
-      is_customer: z.boolean().optional(),
-      is_supplier: z.boolean().optional(),
-    }),
+    // .strict() so the removed is_customer/is_supplier params fail loudly for any caller
+    // still sending them. A non-strict object would strip them, which is how the original
+    // bug read: the flag appeared to be accepted and the read-back said otherwise.
+    schema: z
+      .object({
+        name: z.string().min(1).max(200),
+        email: z.string().email().max(256).optional(),
+        phone: z.string().min(1).max(64).optional(),
+        account_number: z.string().min(1).max(64).optional(),
+      })
+      .strict(),
     description:
-      "Create a new contact in Xero. Defaults to a customer (is_customer=true) unless you say otherwise.",
+      "Create a new contact in Xero. Note: a contact cannot be classified as a customer or supplier at creation time. Xero derives isCustomer/isSupplier from documents raised against the contact — isCustomer flips to true on their first sales invoice (ACCREC), isSupplier on their first bill (ACCPAY). Both come back false on a brand-new contact; that is expected, not a failed write, and there is no tool or Xero screen that sets them directly.",
     handler: (env, args) => createContactImpl(env, args),
   },
 
