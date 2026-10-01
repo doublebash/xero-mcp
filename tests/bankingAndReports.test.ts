@@ -377,3 +377,36 @@ describe("create_attachment", () => {
     expect(MUTATING_TOOLS.has("create_attachment")).toBe(true);
   });
 });
+
+// ── Connection diagnostics ─────────────────────────────────────────────────────
+
+const { decodeAccessTokenClaims } = await import("../src/auth.js");
+
+describe("decodeAccessTokenClaims", () => {
+  const jwt = (claims: object) =>
+    `h.${btoa(JSON.stringify(claims)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}.s`;
+
+  it("reads an array scope claim and the expiry", () => {
+    expect(decodeAccessTokenClaims(jwt({ scope: ["a", "b"], exp: 1_790_000_000 }))).toEqual({
+      scopes: ["a", "b"],
+      expiresAt: new Date(1_790_000_000_000).toISOString(),
+    });
+  });
+
+  it("reads a space-separated scope claim", () => {
+    expect(decodeAccessTokenClaims(jwt({ scope: "a b" }))?.scopes).toEqual(["a", "b"]);
+  });
+
+  it("returns null for something that isn't a JWT", () => {
+    expect(decodeAccessTokenClaims("opaque-token")).toBeNull();
+    expect(decodeAccessTokenClaims("a.!!!.c")).toBeNull();
+  });
+});
+
+describe("sanitizePaymentList", () => {
+  it("falls back to the account code when Xero omits the name", async () => {
+    const { sanitizePaymentList } = await import("../src/sanitize.js");
+    const [row] = sanitizePaymentList([{ PaymentID: "p", Amount: 1, Account: { AccountID: "x", Code: "600" } }]) as Array<{ bankAccount: string }>;
+    expect(row?.bankAccount).toBe("600");
+  });
+});

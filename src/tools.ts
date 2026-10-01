@@ -19,6 +19,7 @@ import {
   sanitizeTrackingCategoryList,
   summariseAgedBalances,
 } from "./sanitize.js";
+import { SCOPES, decodeAccessTokenClaims, getAuthContext } from "./auth.js";
 import type { Env } from "./types.js";
 import { xeroGet, xeroPost, xeroPut, xeroPutBinary } from "./xero.js";
 
@@ -776,6 +777,26 @@ async function getBalanceSheetImpl(env: Env, args: { date?: string }): Promise<s
   return sanitizeReport(data);
 }
 
+async function getConnectionInfoImpl(env: Env): Promise<string> {
+  const auth = await getAuthContext(env);
+  if (!auth) return "Xero is not connected. Visit /oauth/start to authorise.";
+  const claims = decodeAccessTokenClaims(auth.accessToken);
+  if (!claims) return "Connected, but the access token could not be decoded to list its scopes.";
+  const requested = SCOPES.split(" ");
+  const missing = requested.filter((s) => !claims.scopes.includes(s));
+  return JSON.stringify({
+    tenantId: auth.tenantId,
+    tokenExpiresAt: claims.expiresAt,
+    grantedScopes: claims.scopes,
+    missingScopes: missing,
+    ...(missing.length
+      ? {
+          fix: "Re-authorise at /oauth/start. If a scope is still missing afterwards, Xero did not grant it to this app — check the app's scopes in the Xero developer portal.",
+        }
+      : {}),
+  });
+}
+
 async function getBankSummaryImpl(
   env: Env,
   args: { from_date?: string; to_date?: string },
@@ -1226,6 +1247,13 @@ export const xeroTools = defineTools<Env>({
     handler: (env, args) => getBalanceSheetImpl(env, args),
   },
 
+  get_connection_info: {
+    schema: z.object({}),
+    description:
+      "Diagnose the Xero connection: which tenant it points at, when the access token expires, which OAuth scopes Xero actually granted, and which scopes this server requests but doesn't have. Use it when a tool fails with a 401.",
+    handler: (env) => getConnectionInfoImpl(env),
+  },
+
   get_bank_summary: {
     schema: z.object({
       from_date: dateString.optional(),
@@ -1348,6 +1376,7 @@ const write = (
 
 export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = {
   get_organisation: read("Get organisation"),
+  get_connection_info: read("Check Xero connection"),
   list_contacts: read("List contacts"),
   get_contact: read("Get contact"),
   list_accounts: read("List chart of accounts"),

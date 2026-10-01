@@ -439,7 +439,9 @@ export function sanitizePaymentList(items: unknown[]): unknown[] {
     contact: p.Invoice?.Contact?.Name ?? null,
     invoiceId: p.Invoice?.InvoiceID ?? null,
     invoiceNumber: p.Invoice?.InvoiceNumber ?? null,
-    bankAccount: p.Account?.Name ?? null,
+    // Xero's Payments list returns Account as { AccountID, Code } with no Name, so the
+    // name-only lookup came back null on every row. Fall back to the account code.
+    bankAccount: p.Account?.Name ?? p.Account?.Code ?? null,
   }));
 }
 

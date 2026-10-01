@@ -1,6 +1,6 @@
 {
 	"name": "xero-mcp",
-	"version": "2.2.0",
+	"version": "2.2.1",
 	"description": "Cloudflare Workers Model Context Protocol server bridging Claude to Xero accounting — invoices, contacts, bank transactions, payments, P&L, balance sheet. Proxied OAuth 2.0. Built on @bashco/mcp-toolkit.",
 	"keywords": [
 		"mcp",

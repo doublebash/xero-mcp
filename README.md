@@ -8,7 +8,7 @@ Built on [`@bashco/mcp-toolkit`](https://github.com/doublebash/mcp-toolkit) — 
 
 ## What Claude gets
 
-- **Reading**: list/get contacts, invoices, accounts; list bank transactions (filter by account, date range, reconciled state, type, contact), payments, credit notes, overpayments, tax rates, tracking categories; P&L, balance sheet, bank summary, aged receivables/payables
+- **Reading**: list/get contacts, invoices, accounts; list bank transactions (filter by account, date range, reconciled state, type, contact), payments, credit notes, overpayments, tax rates, tracking categories; P&L, balance sheet, bank summary, aged receivables/payables; `get_connection_info` shows which Xero scopes the connection actually holds
 - **Writing**: create/update contact, create/update invoice, email invoice, create payment, create bank transaction, attach a file (receipt/PDF) to a transaction, invoice, credit note or contact
 - Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, …) so clients can run reads without asking and confirm writes
 - Create tools send an `Idempotency-Key`, so a retried call doesn't record a second payment or transaction

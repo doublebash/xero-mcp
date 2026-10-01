@@ -31,6 +31,32 @@ export const SCOPES = [
   "accounting.attachments",
 ].join(" ");
 
+/**
+ * Reads the claims out of a Xero access token (a JWT) without verifying it — the token
+ * came from our own encrypted store, and this is only used to report which scopes Xero
+ * actually granted. Returns null for anything that isn't a decodable JWT.
+ */
+export function decodeAccessTokenClaims(
+  accessToken: string,
+): { scopes: string[]; expiresAt: string | null } | null {
+  const payload = accessToken.split(".")[1];
+  if (!payload) return null;
+  try {
+    const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+    const claims = JSON.parse(json) as { scope?: unknown; exp?: unknown };
+    const scopes = Array.isArray(claims.scope)
+      ? claims.scope.filter((s): s is string => typeof s === "string")
+      : typeof claims.scope === "string"
+        ? claims.scope.split(" ").filter(Boolean)
+        : [];
+    const expiresAt =
+      typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : null;
+    return { scopes, expiresAt };
+  } catch {
+    return null;
+  }
+}
+
 function makeStore(env: Env): ProxiedOAuthStore {
   return createProxiedOAuthStore({
     kv: env.OAUTH_KV,

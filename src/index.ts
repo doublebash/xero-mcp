@@ -15,7 +15,7 @@ import { dispatchToolCall, toolDefinitions } from "./tools.js";
 import type { Env, XeroTokenData } from "./types.js";
 
 const SERVER_NAME = "xero-mcp";
-const SERVER_VERSION = "2.2.0";
+const SERVER_VERSION = "2.2.1";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26"] as const;
 const DEFAULT_PROTOCOL_VERSION: (typeof SUPPORTED_PROTOCOL_VERSIONS)[number] = "2024-11-05";
 

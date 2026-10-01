@@ -31,6 +31,17 @@ async function requireAuth(env: Env): Promise<{ accessToken: string; tenantId: s
  */
 function friendlyXeroError(e: unknown): unknown {
   if (!(e instanceof ToolError) || typeof e.internalMessage !== "string") return e;
+  // We only reach Xero with a token in hand, so a 401 here almost always means the
+  // token lacks the scope for this endpoint (e.g. a scope added after the last
+  // /oauth/start), not that the connection is down. Say so instead of "unauthorized".
+  if (e.status === 401) {
+    return new ToolError({
+      userMessage:
+        "Xero refused this request (401). The connection most likely lacks the permission (scope) this endpoint needs. Run get_connection_info to see which scopes are missing, then re-authorise at /oauth/start.",
+      internalMessage: e.internalMessage,
+      status: 401,
+    });
+  }
   const m = e.internalMessage.match(/Xero \d+: (\{[\s\S]*\})/);
   if (!m || !m[1]) return e;
   let parsed: {
