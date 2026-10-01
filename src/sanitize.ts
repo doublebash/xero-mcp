@@ -202,6 +202,115 @@ export function sanitizeInvoice(inv: unknown): unknown {
   };
 }
 
+// ── Aged balances ──────────────────────────────────────────────────────────────
+//
+// Xero's own AgedReceivablesByContact report needs a contactId, so it can't answer
+// "who owes me money?" in one call. This buckets outstanding AUTHORISED invoices by
+// days past due instead. It ages today's AmountDue — it is not a historical as-at view.
+
+const DAY_MS = 86_400_000;
+const AGED_BUCKETS = ['current', 'days1to30', 'days31to60', 'days61to90', 'over90'] as const;
+type AgedBucket = (typeof AGED_BUCKETS)[number];
+type AgedTotals = Record<AgedBucket | 'total', number>;
+
+function emptyAgedTotals(): AgedTotals {
+  return { current: 0, days1to30: 0, days31to60: 0, days61to90: 0, over90: 0, total: 0 };
+}
+
+function agedBucket(daysOverdue: number): AgedBucket {
+  if (daysOverdue <= 0) return 'current';
+  if (daysOverdue <= 30) return 'days1to30';
+  if (daysOverdue <= 60) return 'days31to60';
+  if (daysOverdue <= 90) return 'days61to90';
+  return 'over90';
+}
+
+const cents = (n: number): number => Math.round(n * 100) / 100;
+
+function roundTotals(t: AgedTotals): AgedTotals {
+  const out = emptyAgedTotals();
+  for (const k of Object.keys(t) as Array<keyof AgedTotals>) out[k] = cents(t[k]);
+  return out;
+}
+
+export function summariseAgedBalances(
+  items: unknown[],
+  today: string,
+  maxOverdueListed = 25,
+): {
+  totalsByCurrency: Record<string, AgedTotals>;
+  contacts: unknown[];
+  overdueInvoices: unknown[];
+} {
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  const totalsByCurrency: Record<string, AgedTotals> = {};
+  const byContact = new Map<
+    string,
+    { contact: string | null; contactId: string | null; currency: string; invoices: number; oldestOverdueDays: number; totals: AgedTotals }
+  >();
+  const overdue: Array<{
+    id: string | undefined; number: string | null; contact: string | null;
+    dueDate: string | null; daysOverdue: number; amountDue: number; currency: string;
+  }> = [];
+
+  for (const inv of items as RawInvoice[]) {
+    const amountDue = money(inv.AmountDue, 'Invoice.AmountDue') ?? 0;
+    if (amountDue === 0) continue;
+    const currency = inv.CurrencyCode ?? 'NZD';
+    const dueDate = inv.DueDate ? parseXeroDate(inv.DueDate) : null;
+    const dueMs = dueDate ? Date.parse(`${dueDate}T00:00:00Z`) : NaN;
+    // An invoice with no usable due date is treated as current rather than guessed at.
+    const daysOverdue = Number.isFinite(dueMs) ? Math.floor((todayMs - dueMs) / DAY_MS) : 0;
+    const bucket = agedBucket(daysOverdue);
+
+    const totals = (totalsByCurrency[currency] ??= emptyAgedTotals());
+    totals[bucket] += amountDue;
+    totals.total += amountDue;
+
+    const key = `${inv.Contact?.ContactID ?? inv.Contact?.Name ?? 'unknown'}|${currency}`;
+    let row = byContact.get(key);
+    if (!row) {
+      row = {
+        contact: inv.Contact?.Name ?? null,
+        contactId: inv.Contact?.ContactID ?? null,
+        currency,
+        invoices: 0,
+        oldestOverdueDays: 0,
+        totals: emptyAgedTotals(),
+      };
+      byContact.set(key, row);
+    }
+    row.invoices += 1;
+    row.oldestOverdueDays = Math.max(row.oldestOverdueDays, daysOverdue);
+    row.totals[bucket] += amountDue;
+    row.totals.total += amountDue;
+
+    if (daysOverdue > 0) {
+      overdue.push({
+        id: inv.InvoiceID,
+        number: inv.InvoiceNumber ?? null,
+        contact: inv.Contact?.Name ?? null,
+        dueDate,
+        daysOverdue,
+        amountDue: cents(amountDue),
+        currency,
+      });
+    }
+  }
+
+  const contacts = [...byContact.values()]
+    .sort((a, b) => b.totals.total - a.totals.total)
+    .map(r => ({ ...r, totals: roundTotals(r.totals) }));
+  const roundedTotals: Record<string, AgedTotals> = {};
+  for (const [cur, t] of Object.entries(totalsByCurrency)) roundedTotals[cur] = roundTotals(t);
+
+  return {
+    totalsByCurrency: roundedTotals,
+    contacts,
+    overdueInvoices: overdue.sort((a, b) => b.daysOverdue - a.daysOverdue).slice(0, maxOverdueListed),
+  };
+}
+
 // ── Bank Transactions ──────────────────────────────────────────────────────────
 
 interface RawBankTransaction {
@@ -306,6 +415,146 @@ export function sanitizePayment(p: unknown): unknown {
       code: pay.Account?.Code ?? null,
       name: pay.Account?.Name ?? null,
     },
+  };
+}
+
+interface RawPaymentListItem extends RawPayment {
+  Invoice?: {
+    InvoiceID?: string;
+    InvoiceNumber?: string;
+    Type?: string;
+    Contact?: { Name?: string };
+  };
+}
+
+export function sanitizePaymentList(items: unknown[]): unknown[] {
+  return (items as RawPaymentListItem[]).map(p => ({
+    id: p.PaymentID,
+    paymentType: p.PaymentType ?? null,
+    status: p.Status ?? null,
+    date: p.Date ? parseXeroDate(p.Date) : null,
+    amount: money(p.Amount, 'Payment.Amount'),
+    reference: p.Reference ?? null,
+    isReconciled: p.IsReconciled ?? false,
+    contact: p.Invoice?.Contact?.Name ?? null,
+    invoiceId: p.Invoice?.InvoiceID ?? null,
+    invoiceNumber: p.Invoice?.InvoiceNumber ?? null,
+    bankAccount: p.Account?.Name ?? null,
+  }));
+}
+
+// ── Credit notes / overpayments ────────────────────────────────────────────────
+
+interface RawCreditLike {
+  CreditNoteID?: string;
+  OverpaymentID?: string;
+  CreditNoteNumber?: string;
+  Type?: string;
+  Status?: string;
+  Contact?: { ContactID?: string; Name?: string };
+  Date?: string;
+  Total?: unknown;
+  RemainingCredit?: unknown;
+  CurrencyCode?: string;
+  Reference?: string;
+}
+
+export function sanitizeCreditNoteList(items: unknown[]): unknown[] {
+  return (items as RawCreditLike[]).map(c => ({
+    id: c.CreditNoteID,
+    number: c.CreditNoteNumber ?? null,
+    type: c.Type,
+    status: c.Status,
+    contact: c.Contact?.Name ?? null,
+    contactId: c.Contact?.ContactID ?? null,
+    date: c.Date ? parseXeroDate(c.Date) : null,
+    total: money(c.Total, 'CreditNote.Total'),
+    remainingCredit: money(c.RemainingCredit, 'CreditNote.RemainingCredit'),
+    currency: c.CurrencyCode ?? 'NZD',
+    reference: c.Reference ?? null,
+  }));
+}
+
+export function sanitizeOverpaymentList(items: unknown[]): unknown[] {
+  return (items as RawCreditLike[]).map(o => ({
+    id: o.OverpaymentID,
+    type: o.Type,
+    status: o.Status,
+    contact: o.Contact?.Name ?? null,
+    contactId: o.Contact?.ContactID ?? null,
+    date: o.Date ? parseXeroDate(o.Date) : null,
+    total: money(o.Total, 'Overpayment.Total'),
+    remainingCredit: money(o.RemainingCredit, 'Overpayment.RemainingCredit'),
+    currency: o.CurrencyCode ?? 'NZD',
+  }));
+}
+
+// ── Settings: tax rates, tracking categories ───────────────────────────────────
+
+interface RawTaxRate {
+  Name?: string;
+  TaxType?: string;
+  Status?: string;
+  EffectiveRate?: unknown;
+  CanApplyToRevenue?: boolean;
+  CanApplyToExpenses?: boolean;
+  CanApplyToAssets?: boolean;
+  CanApplyToLiabilities?: boolean;
+  CanApplyToEquity?: boolean;
+}
+
+export function sanitizeTaxRateList(items: unknown[]): unknown[] {
+  return (items as RawTaxRate[]).map(t => ({
+    name: t.Name ?? null,
+    taxType: t.TaxType ?? null,
+    status: t.Status ?? null,
+    effectiveRate: money(t.EffectiveRate, 'TaxRate.EffectiveRate'),
+    appliesTo: [
+      t.CanApplyToRevenue ? 'revenue' : null,
+      t.CanApplyToExpenses ? 'expenses' : null,
+      t.CanApplyToAssets ? 'assets' : null,
+      t.CanApplyToLiabilities ? 'liabilities' : null,
+      t.CanApplyToEquity ? 'equity' : null,
+    ].filter((v): v is string => v !== null),
+  }));
+}
+
+interface RawTrackingCategory {
+  TrackingCategoryID?: string;
+  Name?: string;
+  Status?: string;
+  Options?: Array<{ TrackingOptionID?: string; Name?: string; Status?: string }>;
+}
+
+export function sanitizeTrackingCategoryList(items: unknown[]): unknown[] {
+  return (items as RawTrackingCategory[]).map(c => ({
+    id: c.TrackingCategoryID,
+    name: c.Name ?? null,
+    status: c.Status ?? null,
+    options: (c.Options ?? []).map(o => ({
+      id: o.TrackingOptionID,
+      name: o.Name ?? null,
+      status: o.Status ?? null,
+    })),
+  }));
+}
+
+// ── Attachments ────────────────────────────────────────────────────────────────
+
+interface RawAttachment {
+  AttachmentID?: string;
+  FileName?: string;
+  MimeType?: string;
+  ContentLength?: unknown;
+}
+
+export function sanitizeAttachment(a: unknown): unknown {
+  const att = a as RawAttachment;
+  return {
+    id: att.AttachmentID ?? null,
+    fileName: att.FileName ?? null,
+    mimeType: att.MimeType ?? null,
+    bytes: money(att.ContentLength, 'Attachment.ContentLength'),
   };
 }
 

@@ -8,8 +8,14 @@ Built on [`@bashco/mcp-toolkit`](https://github.com/doublebash/mcp-toolkit) — 
 
 ## What Claude gets
 
-- **Reading**: list/get contacts, invoices, bank transactions, accounts; get P&L, balance sheet
-- **Writing**: create contact, create invoice, email invoice, create payment, create bank transaction
+- **Reading**: list/get contacts, invoices, accounts; list bank transactions (filter by account, date range, reconciled state, type, contact), payments, credit notes, overpayments, tax rates, tracking categories; P&L, balance sheet, bank summary, aged receivables/payables
+- **Writing**: create/update contact, create/update invoice, email invoice, create payment, create bank transaction, attach a file (receipt/PDF) to a transaction, invoice, credit note or contact
+- Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, …) so clients can run reads without asking and confirm writes
+- Create tools send an `Idempotency-Key`, so a retried call doesn't record a second payment or transaction
+
+### About reconciliation
+
+Xero's public API can't read unreconciled bank-feed statement lines or perform the reconcile action. Xero has said it won't add either. What Claude *can* do is prepare the match: record the payment or spend/receive money transaction with the feed line's exact amount and date. Xero's Reconcile screen then suggests it, and you click **OK**.
 - All operations are scoped to the Xero tenant you authorise during initial OAuth setup
 
 ## How auth works
@@ -54,7 +60,7 @@ Each prints an `id`. Edit `wrangler.jsonc` and replace the two existing `"id": "
 3. Company URL: anything (e.g. your GitHub repo URL)
 4. **Redirect URI**: you'll come back and fix this after Step 5. For now use `http://localhost:8787/oauth/callback`
 5. Save → record the **Client ID** and **Client Secret** (in 1Password)
-6. **Required Xero scopes** (set on the app, not via UI — see Xero docs): `openid`, `profile`, `email`, `accounting.transactions`, `accounting.contacts`, `accounting.settings`, `offline_access`
+6. **Required Xero scopes** (set on the app, not via UI — see Xero docs): `openid`, `profile`, `email`, `offline_access`, `accounting.invoices`, `accounting.payments`, `accounting.banktransactions`, `accounting.contacts`, `accounting.settings`, `accounting.attachments`, `accounting.reports.profitandloss.read`, `accounting.reports.balancesheet.read`, `accounting.reports.banksummary.read` (the worker requests these at `/oauth/start` — see `SCOPES` in `src/auth.ts`)
 
 ### 4. Set secrets
 

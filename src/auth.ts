@@ -27,6 +27,8 @@ export const SCOPES = [
   "accounting.settings",
   "accounting.reports.profitandloss.read",
   "accounting.reports.balancesheet.read",
+  "accounting.reports.banksummary.read",
+  "accounting.attachments",
 ].join(" ");
 
 function makeStore(env: Env): ProxiedOAuthStore {
