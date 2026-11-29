@@ -15,7 +15,10 @@
 	"compatibility_flags": ["nodejs_compat"],
 	"observability": { "enabled": true },
 	"kv_namespaces": [
-		{ "binding": "OAUTH_KV", "id": "4994370056d545869e91491b115753fc" },
+		// OAUTH_KV holds Claude bearer tokens and the encrypted Xero tokens. It must not be
+		// shared with another Worker: bearer records don't name a server, so any Worker
+		// reading the same namespace accepts them.
+		{ "binding": "OAUTH_KV", "id": "543013cf41074c41b6666fc443ee9ea1" },
 		{ "binding": "XERO_OAUTH_KV", "id": "543013cf41074c41b6666fc443ee9ea1" }
 	],
 	"vars": {
