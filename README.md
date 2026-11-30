@@ -22,8 +22,21 @@ Xero's public API can't read unreconciled bank-feed statement lines or perform t
 
 Two layers:
 
-1. **Claude.ai ↔ your worker** — standard MCP OAuth 2.0 + PKCE flow. Each Claude client gets a unique bearer token; your `MCP_APPROVAL_CODE` is what *you* paste at `/authorize` once to mint that bearer.
+1. **Claude.ai ↔ your worker** — standard MCP OAuth 2.0 + PKCE flow. Each Claude client gets a unique bearer token; your `MCP_APPROVAL_CODE` is what *you* paste at `/authorize` to sign that client in, and the login then [renews itself](#login-renewal).
 2. **Your worker ↔ Xero** — proxied OAuth. You authorise Xero *once* by visiting `/oauth/start` on your deployed worker; tokens are stored encrypted at rest in Cloudflare KV. Refresh is automatic.
+
+### Login renewal
+
+This covers the first layer, between a client such as Claude and your worker.
+
+- **Access token:** lasts 1 hour. A client that supports the OAuth `refresh_token` grant replaces it at `/token` without asking for the approval code again.
+- **Refresh token:** lasts 90 days from last use. Each renewal issues a new one and restarts the 90 days.
+
+A client that supports renewal needs the approval code again only if its login goes unused for 90 days, the approval code changes, or a renewal is refused. A client without renewal support must sign in every hour.
+
+Logins created before version 2.3.0 cannot renew. Each needs one new sign-in; until then it keeps working until it expires, up to 30 days from sign-in. The Xero sign-in at `/oauth/start` does not need to be repeated.
+
+Changing `MCP_APPROVAL_CODE` stops earlier logins from renewing, but access tokens already issued work until they expire. To cut access immediately, see [Ending a login](https://github.com/doublebash/mcp-toolkit#ending-a-login).
 
 ## Setup — deploy your own copy
 
@@ -80,7 +93,7 @@ wrangler secret put XERO_CLIENT_SECRET     # from Xero developer portal
 
 | Secret               | Purpose |
 |---|---|
-| `MCP_APPROVAL_CODE`  | One-time code you paste at `/authorize` to mint a Claude bearer. Also used as the encryption secret for upstream Xero tokens at rest — rotating it invalidates stored tokens and forces clean Xero re-auth. |
+| `MCP_APPROVAL_CODE`  | Code you paste at `/authorize` to sign a Claude client in. Also used as the encryption secret for upstream Xero tokens at rest — rotating it invalidates stored tokens, forces clean Xero re-auth and stops [login renewal](#login-renewal) for earlier logins. |
 | `XERO_CLIENT_ID`     | Your Xero app's Client ID. |
 | `XERO_CLIENT_SECRET` | Your Xero app's Client Secret. |
 
@@ -132,7 +145,7 @@ The worker runs at `http://localhost:8787`. You'll need `.dev.vars` (gitignored)
 - `GET /.well-known/oauth-protected-resource` — Resource metadata (public)
 - `GET /authorize` — Approval-code paste page (public)
 - `POST /approve` — Approval-code submission (rate-limited)
-- `POST /token` — OAuth token exchange (rate-limited)
+- `POST /token` — OAuth token exchange and renewal (rate-limited)
 - `POST /register` — Dynamic client registration per RFC 7591 (rate-limited)
 - `GET /oauth/start` — Begin Xero OAuth flow (operator-only, gated by MCP_APPROVAL_CODE)
 - `GET /oauth/callback` — Xero OAuth redirect target

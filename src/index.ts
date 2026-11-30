@@ -15,7 +15,7 @@ import { dispatchToolCall, toolDefinitions } from "./tools.js";
 import type { Env, XeroTokenData } from "./types.js";
 
 const SERVER_NAME = "xero-mcp";
-const SERVER_VERSION = "2.2.1";
+const SERVER_VERSION = "2.3.0";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26"] as const;
 const DEFAULT_PROTOCOL_VERSION: (typeof SUPPORTED_PROTOCOL_VERSIONS)[number] = "2024-11-05";
 
@@ -60,6 +60,9 @@ const oauth = createOAuthServer<Env>({
   allowedRedirectHosts: ALLOWED_REDIRECT_HOSTS,
   // https for cloud clients (claude.ai); http for loopback (localhost / 127.0.0.1) per RFC 8252.
   allowedRedirectSchemes: new Set(["https:", "http:"]),
+  // Clients renew their own logins: 1 hour access tokens, and a refresh token
+  // lasting 90 days from last use.
+  refreshTokens: {},
   rateLimiters: {
     approve: createRateLimit<Env>({
       binding: (env) => env.RATE_LIMIT_APPROVE,
