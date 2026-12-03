@@ -66,6 +66,11 @@ function makeStore(env: Env): ProxiedOAuthStore {
     encryptionSecret: env.MCP_APPROVAL_CODE,
     encryptionNamespace: ENCRYPTION_NAMESPACE,
     refreshEndpoint: "https://identity.xero.com/connect/token",
+    upstreamName: "Xero",
+    // Xero accepts the previous refresh token for 30 minutes after rotating it, so a
+    // refresh without the lock is safe. Failing instead left every call stuck on an
+    // orphaned KV lock until its 60s TTL ran out.
+    onLockTimeout: "refresh",
     refreshBody: (refreshToken) => ({
       grant_type: "refresh_token",
       refresh_token: refreshToken,
